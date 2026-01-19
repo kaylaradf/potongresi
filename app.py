@@ -12,43 +12,52 @@ from io import BytesIO
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import LEGAL
 from reportlab.lib.units import cm
+import platform
+import shutil
 
 app = Flask(__name__)
 
-import platform
+# --- RAILWAY CONFIGURATION ---
+def get_poppler_path():
+    """Auto-detect Poppler path for different environments"""
+    if platform.system() == 'Windows':
+        # Local development
+        local_path = os.path.join(os.getcwd(), 'bin', 'Library', 'bin')
+        if os.path.exists(local_path):
+            return local_path
+    
+    # Railway/Linux - check if poppler is in PATH
+    if shutil.which('pdftoppm'):
+        return None  # Use system PATH
+    
+    # Fallback
+    return None
 
-# --- KONFIGURASI POPPLER ---
-# Windows: Gunakan binary lokal di folder 'bin'
-# Linux (Server): Gunakan system PATH (None)
-if platform.system() == 'Windows':
-    POPPLER_PATH = os.path.join(os.getcwd(), 'bin')
-    if not os.path.exists(POPPLER_PATH):
-        print(f"⚠️ PERINGATAN: Folder bin Poppler tidak ditemukan di: {POPPLER_PATH}")
-else:
-    POPPLER_PATH = None # Di Linux, install via apt-get install poppler-utils
+POPPLER_PATH = get_poppler_path()
+print(f"🔧 Poppler path: {POPPLER_PATH or 'System PATH'}")
 
-# Folder untuk menyimpan hasil generate sementara
-OUTPUT_FOLDER = os.path.join(os.getcwd(), 'output')
+# Use /tmp for Railway (ephemeral but works)
+OUTPUT_FOLDER = os.path.join(tempfile.gettempdir(), 'resi_output')
 if not os.path.exists(OUTPUT_FOLDER):
     os.makedirs(OUTPUT_FOLDER)
+    print(f"📁 Output folder: {OUTPUT_FOLDER}")
 
-# Umur file maksimal sebelum dihapus (misal: 1 jam = 3600 detik)
-MAX_FILE_AGE = 3600 
+# Shorter file age for serverless (10 minutes)
+MAX_FILE_AGE = 600 
 
 def cleanup_old_files():
-    """Menghapus file lama di folder output dan temp untuk menjaga kebersihan server"""
-    now = time.time()
-    
-    # Bersihkan folder output
-    for f in glob.glob(os.path.join(OUTPUT_FOLDER, '*')):
-        if os.path.isfile(f) and os.stat(f).st_mtime < now - MAX_FILE_AGE:
-            try:
-                os.remove(f)
-            except Exception as e:
-                print(f"Gagal menghapus {f}: {e}")
-
-    # Bersihkan temp system (opsional, hati-hati di production shared)
-    # Disini kita hanya fokus membersihkan file yang kita generate di folder output
+    """Cleanup old files for serverless environment"""
+    try:
+        now = time.time()
+        for f in glob.glob(os.path.join(OUTPUT_FOLDER, '*')):
+            if os.path.isfile(f) and os.stat(f).st_mtime < now - MAX_FILE_AGE:
+                try:
+                    os.remove(f)
+                    print(f"🗑️ Cleaned: {os.path.basename(f)}")
+                except Exception as e:
+                    print(f"⚠️ Cleanup failed {f}: {e}")
+    except Exception as e:
+        print(f"⚠️ Cleanup error: {e}")
 
 @app.route('/')
 def index():
@@ -70,8 +79,10 @@ def get_sample_image():
         # Simpan PDF sementara dengan nama unik UUID agar tidak bentrok antar user
         unique_filename = f"{uuid.uuid4()}.pdf"
         temp_pdf_path = os.path.join(OUTPUT_FOLDER, unique_filename)
+        print(f"Saving PDF to: {temp_pdf_path}")
         file.save(temp_pdf_path)
-
+        
+        print(f"Converting PDF with Poppler path: {POPPLER_PATH}")
         images = convert_from_path(temp_pdf_path, first_page=1, last_page=1, dpi=300, poppler_path=POPPLER_PATH)
         
         if not images:
@@ -91,6 +102,9 @@ def get_sample_image():
         return response
 
     except Exception as e:
+        import traceback
+        print(f"Error in get_sample_image: {str(e)}")
+        traceback.print_exc()
         return f"Error: {str(e)}", 500
 
 @app.route('/process-generate', methods=['POST'])
@@ -236,5 +250,5 @@ def download_file(filename):
     return send_from_directory(OUTPUT_FOLDER, filename, as_attachment=as_attachment)
 
 if __name__ == '__main__':
-    # Pastikan production server nanti memanggil app ini
-    app.run(debug=True, port=5000)
+    port = int(os.environ.get('PORT', 5000))
+    app.run(debug=False, host='0.0.0.0', port=port)
