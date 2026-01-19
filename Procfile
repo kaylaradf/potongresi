@@ -1,1 +1,1 @@
-web: gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 2 --timeout 300 app:app
+web: python -m gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 2 --timeout 300 app:app
